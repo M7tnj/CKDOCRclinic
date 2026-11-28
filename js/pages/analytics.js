@@ -11,6 +11,7 @@
  */
 
 import { store } from "../store.js";
+import { ensureChronos } from "../chronos.js";
 import { NUMERIC_COLUMNS, ckStage, STAGE_ORDER, MODELS } from "../columns.js";
 import {
   el, icon, esc, makeChart, chartColors, cssVar, fmtP, stars, fmtN,
@@ -18,6 +19,8 @@ import {
 import {
   mean, std, median, quantile, pearson, spearman, corrP,
   twoGroupTests, anova, kaplanMeier, logRank,
+  kruskalWallis, chi2Test, chi2P, skewness, kurtosisExcess, dagostinoK2,
+  benjaminiHochberg, hedgesG, cumulativeIncidence,
 } from "../stats.js";
 
 const CORR_FEATURES = [
@@ -28,6 +31,15 @@ const CORR_FEATURES = [
 ];
 
 const labelOf = (k) => NUMERIC_COLUMNS.find((c) => c.key === k)?.label ?? k;
+
+/** Medication exposure helpers — "on therapy at cohort index" (τ = 0). */
+function onMedAt(row, cls) {
+  let meds;
+  try { meds = store.medsOf(row); } catch { return false; }
+  return (meds || []).some((m) => m.cls === cls && m.startMo <= 0 && (m.stopMo === null || m.stopMo === undefined || m.stopMo > 0.5));
+}
+const MED_KEYS = ["ACEiARB", "SGLT2i", "MRA", "LoopDiuretic", "Thiazide", "PhosphateBinder", "ESA", "Statin", "CNI"];
+const MED_SHORT = { ACEiARB: "ACEi/ARB", SGLT2i: "SGLT2i", MRA: "MRA", LoopDiuretic: "Loop", Thiazide: "Thiazide", PhosphateBinder: "Binder", ESA: "ESA", Statin: "Statin", CNI: "CNI" };
 
 let metricsJson = null;
 let importanceJson = null;
@@ -56,6 +68,7 @@ function heatColor(v) {
 
 export async function renderAnalytics(root, ctx = {}) {
   await loadStatic();
+  await ensureChronos();
   const rows = store.allRows();
   const num = (k) => rows.map((r) => r[k]);
   const males = rows.filter((r) => r.sex === "Male");
@@ -356,6 +369,175 @@ export async function renderAnalytics(root, ctx = {}) {
     kmCurves = { kmAll, kmLow, kmHigh, medEgfr };
   }
 
+  /* ---------- medication exposure analysis (research-backed contrasts) ---------- */
+  const exposureRows = rows.filter(() => true);
+  const medPrev = MED_KEYS.map((k) => ({ key: k, n: exposureRows.filter((r) => onMedAt(r, k)).length }));
+  const CONTRASTS = [
+    { cls: "ACEiARB", vars: ["pro", "microalb", "egfr", "k"], note: "ACEi/ARB reduces proteinuria/uACR; mild K+ rise (grade A)" },
+    { cls: "SGLT2i", vars: ["egfr", "hba1c", "hb"], note: "SGLT2i slows eGFR decline; HbA1c ↓; hemoconcentration (grade A)" },
+    { cls: "MRA", vars: ["pro", "k"], note: "MRA reduces residual proteinuria; K+ rises (grade A)" },
+    { cls: "LoopDiuretic", vars: ["k", "na"], note: "Loop diuretics lower K+ and Na+ (grade B)" },
+    { cls: "PhosphateBinder", vars: ["p", "ca"], note: "Binders lower serum phosphorus (grade A)" },
+    { cls: "ESA", vars: ["hb"], note: "ESAs raise hemoglobin toward the KDIGO target (grade A)" },
+    { cls: "Statin", vars: ["pro"], note: "Statin proteinuria effect is modest (grade C — honest smallness)" },
+    { cls: "CNI", vars: ["cr"], note: "CNI raises creatinine functionally — the classic confounder (grade A)" },
+  ];
+  const contrastTests = [];
+  for (const c of CONTRASTS) {
+    for (const v of c.vars) {
+      const on = exposureRows.filter((r) => onMedAt(r, c.cls)).map((r) => r[v]).filter(Number.isFinite);
+      const off = exposureRows.filter((r) => !onMedAt(r, c.cls)).map((r) => r[v]).filter(Number.isFinite);
+      if (on.length < 8 || off.length < 8) continue;
+      const t = twoGroupTests(labelOf(v), on, off, MED_SHORT[c.cls] + " on", "off");
+      contrastTests.push({ cls: c.cls, note: c.note, v, ...t, g: hedgesG(on, off) });
+    }
+  }
+  const fdrAdj = benjaminiHochberg(contrastTests.map((t) => Math.min(t.welchP, t.mannWhitneyP)));
+  contrastTests.forEach((t, i) => (t.q = fdrAdj[i]));
+
+  const exposureCard = el(`<div class="card">
+    <div class="card-head"><h3 class="card-title">${icon("pill")} Medication exposure analysis (CHRONOS-CKD knowledge layer)</h3>
+      <p class="card-desc">Group contrasts for the proposal's Table-1 drug classes — Welch's t + Mann–Whitney U + Hedges' g effect
+        size, with Benjamini–Hochberg FDR across the panel. Directions are the research-backed ones from the knowledge base
+        (Page 5); the cohort shows them through the synthesized medication exposures.</p></div>
+    <div class="card-pad" style="padding-top:0.2rem;">
+      <div class="row small muted" style="gap:0.8rem;flex-wrap:wrap;margin-bottom:0.6rem;">
+        <span class="strong">Exposure at index:</span>
+        ${medPrev.map((m) => `<span class="badge badge-soft">${MED_SHORT[m.key]}: <b>${m.n}</b> (${(m.n / exposureRows.length * 100).toFixed(0)}%)</span>`).join("")}
+      </div>
+      <div class="table-scroll" style="max-height:26rem;"><table class="plain">
+        <thead><tr><th>Drug class</th><th>Variable</th><th>On: mean ± SD</th><th>Off: mean ± SD</th><th>Welch t</th><th>p (t)</th><th>p (U)</th><th>Hedges g</th><th>q (BH)</th><th>Sig.</th></tr></thead>
+        <tbody>${contrastTests.map((t) => `
+          <tr><td class="strong" title="${esc(t.note)}">${MED_SHORT[t.cls]}</td><td>${esc(t.variable)}</td>
+            <td class="num">${fmtN(t.meanA, 2)} ± ${fmtN(t.sdA, 2)}</td>
+            <td class="num">${fmtN(t.meanB, 2)} ± ${fmtN(t.sdB, 2)}</td>
+            <td class="num">${fmtN(t.welchT, 2)}</td>
+            <td class="num">${fmtP(t.welchP)}</td>
+            <td class="num">${fmtP(t.mannWhitneyP)}</td>
+            <td class="num ${Math.abs(t.g) > 0.5 ? "sig" : "muted"}">${fmtN(t.g, 2)}</td>
+            <td class="num">${fmtP(t.q)}</td>
+            <td class="${t.q < 0.05 ? "sig" : "ns"}">${stars(t.q)}</td></tr>`).join("")}</tbody>
+      </table></div>
+    </div>
+  </div>`);
+
+  /* ---------- categorical tests (chi-square) + Kruskal-Wallis + normality ---------- */
+  const diabetic = (r) => r.hba1c >= 6.5 || r.fbs >= 126;
+  const stageIdx = (r) => STAGE_ORDER.indexOf(ckStage(r.egfr).stage);
+  const tableSexStage = STAGE_ORDER.map((_, j) => [
+    rows.filter((r) => stageIdx(r) === j && r.sex === "Male").length,
+    rows.filter((r) => stageIdx(r) === j && r.sex === "Female").length,
+  ]);
+  const tableDmStage = STAGE_ORDER.map((_, j) => [
+    rows.filter((r) => stageIdx(r) === j && diabetic(r)).length,
+    rows.filter((r) => stageIdx(r) === j && !diabetic(r)).length,
+  ]);
+  const tablesMedDm = MED_KEYS.map((k) => [
+    [rows.filter((r) => onMedAt(r, k) && diabetic(r)).length, rows.filter((r) => onMedAt(r, k) && !diabetic(r)).length],
+    [rows.filter((r) => !onMedAt(r, k) && diabetic(r)).length, rows.filter((r) => !onMedAt(r, k) && !diabetic(r)).length],
+  ]);
+  const chiResults = [
+    { name: "Sex × CKD stage", ...chi2Test(tableSexStage) },
+    { name: "Diabetes × CKD stage", ...chi2Test(tableDmStage) },
+    ...MED_KEYS.map((k, i) => ({ name: `${MED_SHORT[k]} × diabetes`, ...chi2Test(tablesMedDm[i]) })),
+  ];
+
+  const kwVars = ["age", "hb", "alb", "bun", "cr", "ca", "p", "k", "microalb", "pro", "hba1c"];
+  const kwResults = kwVars.map((k) =>
+    kruskalWallis(STAGE_ORDER.map((s) => ({ label: s, values: stageGroups.find((g) => g.label === s)?.rows.map((r) => r[k]) ?? [] })))
+  );
+
+  const normVars = testVars;
+  const normResults = normVars.map((k) => {
+    const vals = num(k).filter(Number.isFinite);
+    const q1 = quantile(vals, 0.25), q3 = quantile(vals, 0.75), iqr = q3 - q1;
+    const outliers = vals.filter((v) => v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr).length;
+    const zOut = vals.filter((v) => Math.abs(v - mean(vals)) > 3 * std(vals)).length;
+    const k2 = dagostinoK2(vals);
+    return { k, n: vals.length, skew: skewness(vals), kurt: kurtosisExcess(vals), k2: k2.k2, p: k2.p, outliers, zOut };
+  });
+
+  const extraTestsCard = el(`<div class="card">
+    <div class="card-head"><h3 class="card-title">${icon("equal")} Extended tests — χ² categorical, Kruskal–Wallis, normality &amp; outliers</h3>
+      <p class="card-desc">Nonparametric and categorical companions to the parametric panel above; D'Agostino–Pearson K² flags
+        variables where rank-based tests are the safer choice (most biomarkers are skewed).</p></div>
+    <div class="card-pad" style="padding-top:0;">
+      <div class="tab-bar" style="margin-bottom:0.7rem;">
+        <button class="tab-btn active" data-tab="chi">χ² categorical</button>
+        <button class="tab-btn" data-tab="kw">Kruskal–Wallis (stages)</button>
+        <button class="tab-btn" data-tab="norm">Normality &amp; outliers</button>
+      </div>
+      <div class="table-scroll" style="max-height:24rem;"><table class="plain" data-chi-table></table></div>
+      <div class="table-scroll" style="max-height:24rem;display:none;"><table class="plain" data-kw-table></table></div>
+      <div class="table-scroll" style="max-height:24rem;display:none;"><table class="plain" data-norm-table></table></div>
+    </div>
+  </div>`);
+  extraTestsCard.querySelector("[data-chi-table]").innerHTML = `
+    <thead><tr><th>Test</th><th>χ²</th><th>df</th><th>p</th><th>Sig.</th></tr></thead>
+    <tbody>${chiResults.map((t) => `
+      <tr><td class="strong">${esc(t.name)}</td><td class="num">${fmtN(t.chi2, 2)}</td><td class="num">${t.df}</td>
+        <td class="num">${fmtP(t.p)}</td><td class="${t.p < 0.05 ? "sig" : "ns"}">${stars(t.p)}</td></tr>`).join("")}</tbody>`;
+  extraTestsCard.querySelector("[data-kw-table]").innerHTML = `
+    <thead><tr><th>Variable</th><th>H</th><th>df</th><th>p</th><th>Sig.</th><th>Mean ranks (G1 → G5)</th></tr></thead>
+    <tbody>${kwResults.map((t, i) => `
+      <tr><td class="strong">${esc(labelOf(kwVars[i]))}</td><td class="num">${fmtN(t.h, 2)}</td><td class="num">${t.df}</td>
+        <td class="num">${fmtP(t.p)}</td><td class="${t.p < 0.05 ? "sig" : "ns"}">${stars(t.p)}</td>
+        <td class="num muted">${t.groups.map((g) => `${g.label}: ${fmtN(g.meanRank, 0)}`).join(" · ")}</td></tr>`).join("")}</tbody>`;
+  extraTestsCard.querySelector("[data-norm-table]").innerHTML = `
+    <thead><tr><th>Variable</th><th>n</th><th>Skewness</th><th>Excess kurtosis</th><th>K²</th><th>p</th><th>Normal?</th><th>IQR outliers</th><th>|z|&gt;3</th></tr></thead>
+    <tbody>${normResults.map((t, i) => `
+      <tr><td class="strong">${esc(labelOf(normVars[i]))}</td><td class="num">${t.n}</td>
+        <td class="num">${fmtN(t.skew, 2)}</td><td class="num">${fmtN(t.kurt, 2)}</td>
+        <td class="num">${fmtN(t.k2, 1)}</td><td class="num">${fmtP(t.p)}</td>
+        <td class="${t.p < 0.05 ? "ns" : "sig"}">${t.p < 0.05 ? "no" : "yes"}</td>
+        <td class="num">${t.outliers}</td><td class="num">${t.zOut}</td></tr>`).join("")}</tbody>`;
+  extraTestsCard.querySelectorAll(".tab-btn").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      extraTestsCard.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      const panes = extraTestsCard.querySelectorAll(".table-scroll");
+      panes[0].style.display = btn.dataset.tab === "chi" ? "" : "none";
+      panes[1].style.display = btn.dataset.tab === "kw" ? "" : "none";
+      panes[2].style.display = btn.dataset.tab === "norm" ? "" : "none";
+    })
+  );
+
+  /* ---------- survival by medication exposure + competing-risk CIF ---------- */
+  const rrtTimes = (r) => {
+    const o = store.chronosOutcome(r);
+    return { t: o.rrt ? o.rrt.t : Math.min(o.fu, 60), e: !!(o.rrt && o.rrt.t <= 60),
+      s: o.rrt && o.rrt.t <= 60 ? 1 : (o.death && o.death.t <= Math.min(o.fu, 60) ? 2 : 0) };
+  };
+  const survExpCard = el(`<div class="card">
+    <div class="card-head"><h3 class="card-title">${icon("clock")} Time-to-RRT by medication exposure (synthesized endpoints)</h3>
+      <p class="card-desc">Kaplan–Meier + log-rank for ACEi/ARB and SGLT2i exposure at index, and the Aalen–Johansen cumulative
+        incidence of RRT with death as a competing event (IPCW estimands of proposal §5.1.1). Exposure groups are
+        <b>not adjusted for confounding by indication</b> — SGLT2i/ACEi are preferentially given at higher eGFR, so treat
+        these as descriptive contrasts, not causal effects.</p></div>
+    <div class="card-pad" style="padding-top:0;">
+      <div class="grid-2" style="gap:1rem;">
+        <div><div class="chart-box chart-h-240"><canvas id="ch-km-med"></canvas></div>
+          <div class="row small muted tabnum" style="margin-top:0.4rem;" data-lr-med></div></div>
+        <div><div class="chart-box chart-h-240"><canvas id="ch-cif"></canvas></div>
+          <p class="xsmall muted" style="margin-top:0.4rem;">Aalen–Johansen CIF for the whole cohort: RRT (cause 1) vs death without RRT (cause 2).</p></div>
+      </div>
+    </div>
+  </div>`);
+
+  let medKm = null;
+  {
+    const onAce = rows.filter((r) => onMedAt(r, "ACEiARB"));
+    const offAce = rows.filter((r) => !onMedAt(r, "ACEiARB"));
+    const map = (rs) => ({ times: rs.map((r) => rrtTimes(r).t), events: rs.map((r) => rrtTimes(r).e) });
+    const lrAce = logRank(map(onAce), map(offAce));
+    const onSgl = rows.filter((r) => onMedAt(r, "SGLT2i"));
+    const offSgl = rows.filter((r) => !onMedAt(r, "SGLT2i"));
+    const lrSgl = logRank(map(onSgl), map(offSgl));
+    medKm = { onAce, offAce, lrAce, lrSgl };
+    survExpCard.querySelector("[data-lr-med]").innerHTML = `
+      <span>ACEi/ARB on ${onAce.length} vs off ${offAce.length}: log-rank χ² = ${fmtN(lrAce.chi2, 2)}, p ${fmtP(lrAce.p)}</span>
+      <span>SGLT2i on ${onSgl.length} vs off ${offSgl.length}: χ² = ${fmtN(lrSgl.chi2, 2)}, p ${fmtP(lrSgl.p)}</span>`;
+  }
+
   /* model performance */
   const perfCard = el(`<div class="card">
     <div class="card-head"><h3 class="card-title">Survival model performance (study evaluation)</h3></div>
@@ -404,12 +586,58 @@ export async function renderAnalytics(root, ctx = {}) {
     </div>
   </div>`);
 
-  root.append(head, summary, testsCard, stageCard, distCard, relCard, corrCard, kmCard, perfCard, tablesCard);
+  root.append(head, summary, testsCard, stageCard, distCard, relCard, corrCard, kmCard, exposureCard, extraTestsCard, survExpCard, perfCard, tablesCard);
 
   /* ---------- charts that need the DOM ready ---------- */
 
   drawDist();
   drawScatter();
+
+  /* KM by medication exposure + competing-risk CIF */
+  {
+    const c = chartColors();
+    const kmSeries = (rs, label, color, dash) => {
+      const times = rs.map((r) => rrtTimes(r).t);
+      const events = rs.map((r) => rrtTimes(r).e);
+      const curve = kaplanMeier(times, events);
+      return { label, data: [{ x: 0, y: 1 }, ...curve.steps.map((s) => ({ x: s.time, y: s.survival }))], borderColor: color, borderWidth: 2, stepped: true, pointRadius: 0, borderDash: dash || [] };
+    };
+    makeChart("ch-km-med", {
+      type: "line",
+      data: {
+        datasets: [
+          kmSeries(medKm.onAce, "ACEi/ARB on", c.c1),
+          kmSeries(medKm.offAce, "ACEi/ARB off", c.c1, [5, 4]),
+          kmSeries(rows.filter((r) => onMedAt(r, "SGLT2i")), "SGLT2i on", c.c4),
+          kmSeries(rows.filter((r) => !onMedAt(r, "SGLT2i")), "SGLT2i off", c.c4, [5, 4]),
+        ],
+      },
+      options: {
+        maintainAspectRatio: false, animation: { duration: 300 },
+        scales: { x: { type: "linear", title: { display: true, text: "Months" } }, y: { min: 0, max: 1.02, title: { display: true, text: "RRT-free survival" }, ticks: { callback: (v) => `${Math.round(v * 100)}%` } } },
+        plugins: { tooltip: { callbacks: { label: (it) => ` ${it.dataset.label}: S=${fmtN(it.parsed.y, 3)} @ ${fmtN(it.parsed.x, 0)} mo` } } },
+      },
+    });
+
+    const st = rows.map((r) => rrtTimes(r));
+    const cifRrt = cumulativeIncidence(st.map((x) => x.t), st.map((x) => x.s));
+    const swap = { 1: 2, 2: 1, 0: 0 };
+    const cifDeath = cumulativeIncidence(st.map((x) => x.t), st.map((x) => swap[x.s]));
+    makeChart("ch-cif", {
+      type: "line",
+      data: {
+        datasets: [
+          { label: "CIF — RRT (cause 1)", data: [{ x: 0, y: 0 }, ...cifRrt.map((s) => ({ x: s.time, y: s.cif }))], borderColor: c.c3, borderWidth: 2, stepped: true, pointRadius: 0 },
+          { label: "CIF — death without RRT (cause 2)", data: [{ x: 0, y: 0 }, ...cifDeath.map((s) => ({ x: s.time, y: s.cif }))], borderColor: c.c2, borderWidth: 2, stepped: true, pointRadius: 0, borderDash: [5, 4] },
+        ],
+      },
+      options: {
+        maintainAspectRatio: false, animation: { duration: 300 },
+        scales: { x: { type: "linear", title: { display: true, text: "Months" } }, y: { min: 0, max: 1, ticks: { callback: (v) => `${Math.round(v * 100)}%` } } },
+        plugins: { tooltip: { callbacks: { label: (it) => ` ${it.dataset.label}: ${fmtN(it.parsed.y, 3)} @ ${fmtN(it.parsed.x, 0)} mo` } } },
+      },
+    });
+  }
 
   {
     const { kmAll, kmLow, kmHigh, medEgfr } = kmCurves;

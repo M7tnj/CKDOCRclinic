@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CKD Survival Portal — 500-patient chronic kidney disease cohort</title>
-  <meta name="description" content="Multi-page portal for a 500-patient chronic kidney disease cohort: register patients, explore and export data, live statistics, and survival predictions from five learning models." />
+  <title>CKD Survival Portal — CHRONOS-CKD · 500-patient chronic kidney disease cohort</title>
+  <meta name="description" content="Multi-page portal for a 500-patient chronic kidney disease cohort powered by the CHRONOS-CKD architecture: register patients, explore and export data, live statistics, knowledge-infused continuous-time dual-head survival predictions with medication-aided adjustment, neuro-symbolic pharmacology and IPCW validation." />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="stylesheet" href="css/styles.css" />
   <script>
@@ -28,11 +28,15 @@
           </span>
           <span class="brand-text">
             <span class="brand-title">CKD Survival Portal</span>
-            <span class="brand-sub">500-patient chronic kidney disease cohort · 5 survival models</span>
+            <span class="brand-sub">CHRONOS-CKD · 500-patient cohort · dual survival heads + 5 study models</span>
           </span>
         </a>
         <div class="header-actions">
-          <span class="pill pill-badge">Attention NN · C-index 0.925</span>
+          <span class="pill pill-badge">CHRONOS-CKD · dual heads · IPCW validation</span>
+          <button id="signout" class="btn btn-outline btn-sm" type="button" hidden title="Sign out of the portal">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+            Sign out
+          </button>
           <button id="theme-toggle" class="btn btn-ghost btn-icon" type="button" aria-label="Toggle light / dark theme" title="Toggle theme">
             <svg class="icon icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
             <svg class="icon icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
@@ -53,8 +57,8 @@
 
   <footer class="site-footer">
     <div class="shell footer-row">
-      <p>Cohort: Patient Data.xlsx (CKD-0001–0500) · Models: Cox PH, Random Survival Forest, Gradient Boosting, Neural Network, Attention NN</p>
-      <p>Research demonstrator — not for clinical decision-making.</p>
+      <p>Cohort: Patient Data.xlsx (CKD-0001–0500) · Study models: Cox PH, RSF, Gradient Boosting, NN, Attention NN · CHRONOS-CKD: TGN-style dual heads on continuous-time event streams</p>
+      <p>Research demonstrator — synthesized longitudinal data, not for clinical decision-making.</p>
     </div>
   </footer>
 

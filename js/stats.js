@@ -289,3 +289,163 @@ export function logRank(a, b) {
   const chi2 = V > 0 ? ((Oa - Ea) ** 2) / V : 0;
   return { chi2, p: chi2P1df(chi2), observedA: Oa, expectedA: Ea };
 }
+
+/* ---------- extensions for the CHRONOS-CKD analytics page ---------- */
+
+/** Lower regularized incomplete gamma P(s, x) (Numerical Recipes). */
+function gammaSeries(s, x) {
+  let sum = 1 / s, del = sum, ap = s;
+  for (let n = 0; n < 200; n++) {
+    ap += 1;
+    del *= x / ap;
+    sum += del;
+    if (Math.abs(del) < Math.abs(sum) * 1e-12) break;
+  }
+  return sum * Math.exp(-x + s * Math.log(x) - logGamma(s));
+}
+function gammaCF(s, x) {
+  const FPMIN = 1e-300;
+  let b = x + 1 - s, c = 1 / FPMIN, d = 1 / b, h = d;
+  for (let i = 1; i < 200; i++) {
+    const an = -i * (i - s);
+    b += 2;
+    d = an * d + b;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = b + an / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < 1e-12) break;
+  }
+  return Math.exp(-x + s * Math.log(x) - logGamma(s)) * h;
+}
+/** Upper-tail p-value of chi-square with df degrees of freedom: Q(df/2, x/2). */
+export function chi2P(x, df) {
+  if (x <= 0) return 1;
+  if (x > 1000) return 0;
+  const a = df / 2, xx = x / 2;
+  return xx < a + 1 ? 1 - gammaSeries(a, xx) : gammaCF(a, xx);
+}
+
+/** Kruskal-Wallis H test across k groups (tie-corrected). */
+export function kruskalWallis(groups) {
+  const all = groups.flatMap((g) => g.values);
+  const N = all.length;
+  if (N < groups.length * 2) return { h: 0, df: groups.length - 1, p: 1, groups: [] };
+  const ranks = ranksOf(all);
+  let idx = 0;
+  const rankSums = groups.map((g) => {
+    const s = ranks.slice(idx, idx + g.values.length).reduce((a, b) => a + b, 0);
+    idx += g.values.length;
+    return s;
+  });
+  let h = (12 / (N * (N + 1))) * rankSums.reduce((s, r, j) => s + (r * r) / groups[j].values.length, 0) - 3 * (N + 1);
+  // tie correction
+  const counts = new Map();
+  for (const v of all) counts.set(v, (counts.get(v) ?? 0) + 1);
+  const tieSum = [...counts.values()].reduce((s, t) => s + t ** 3 - t, 0);
+  h = h / (1 - tieSum / (N ** 3 - N));
+  const df = groups.length - 1;
+  return {
+    h, df, p: chi2P(h, df),
+    groups: groups.map((g, j) => ({ label: g.label, n: g.values.length, meanRank: rankSums[j] / g.values.length })),
+  };
+}
+
+/** Pearson chi-square test on a contingency table (rows x cols). */
+export function chi2Test(table) {
+  const R = table.length, C = table[0].length;
+  const rowT = table.map((r) => r.reduce((a, b) => a + b, 0));
+  const colT = Array.from({ length: C }, (_, j) => table.reduce((a, r) => a + r[j], 0));
+  const n = rowT.reduce((a, b) => a + b, 0);
+  let chi2 = 0;
+  for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) {
+    const e = (rowT[i] * colT[j]) / n;
+    chi2 += ((table[i][j] - e) ** 2) / e;
+  }
+  const df = (R - 1) * (C - 1);
+  return { chi2, df, p: chi2P(chi2, df), n };
+}
+
+/** Sample skewness (Fisher g1 * correction) and excess kurtosis g2. */
+export function skewness(a) {
+  const n = a.length;
+  if (n < 3) return NaN;
+  const m = mean(a), s = Math.sqrt(a.reduce((s2, v) => s2 + (v - m) ** 2, 0) / n);
+  if (s === 0) return 0;
+  return (n / ((n - 1) * (n - 2))) * a.reduce((s2, v) => s2 + ((v - m) / s) ** 3, 0);
+}
+export function kurtosisExcess(a) {
+  const n = a.length;
+  if (n < 4) return NaN;
+  const m = mean(a), s2 = a.reduce((s, v) => s + (v - m) ** 2, 0) / n;
+  if (s2 === 0) return 0;
+  const g2 = a.reduce((s, v) => s + (v - m) ** 4, 0) / (n * s2 * s2) - 3;
+  return ((n - 1) / ((n - 2) * (n - 3))) * ((n + 1) * g2 + 6);
+}
+/** D'Agostino-Pearson K² omnibus normality test (large-sample z approximation, K² ~ χ²(2)). */
+export function dagostinoK2(a) {
+  const n = a.length;
+  if (n < 8) return { k2: NaN, p: NaN };
+  const g1 = skewness(a), g2 = kurtosisExcess(a);
+  const seSkew = Math.sqrt((6 * n * (n - 1)) / ((n - 2) * (n + 1) * (n + 3)));
+  const seKurt = Math.sqrt((24 * n * (n - 2) * (n - 3)) / ((n + 1) ** 2 * (n + 3) * (n + 5)));
+  const z1 = g1 / seSkew, z2 = g2 / seKurt;
+  const k2 = z1 * z1 + z2 * z2;
+  return { k2, p: chi2P(k2, 2) };
+}
+
+/** Benjamini-Hochberg FDR-adjusted p-values. */
+export function benjaminiHochberg(pvals) {
+  const m = pvals.length;
+  const idx = pvals.map((p, i) => i).sort((a, b) => pvals[a] - pvals[b]);
+  const adj = new Array(m);
+  let prev = 1;
+  for (let k = m - 1; k >= 0; k--) {
+    const i = idx[k];
+    const v = Math.min(prev, (pvals[i] * m) / (k + 1));
+    adj[i] = v;
+    prev = v;
+  }
+  return adj;
+}
+
+/** Hedges' g effect size for two independent samples. */
+export function hedgesG(a, b) {
+  const n1 = a.length, n2 = b.length;
+  const sp = Math.sqrt(((n1 - 1) * std(a) ** 2 + (n2 - 1) * std(b) ** 2) / (n1 + n2 - 2));
+  if (!sp) return 0;
+  const d = (mean(a) - mean(b)) / sp;
+  return d * (1 - 3 / (4 * (n1 + n2) - 9));
+}
+
+/**
+ * Aalen-Johansen cumulative incidence with competing events.
+ * status: 0 censored, 1 event of interest, 2 competing event.
+ * Returns array of { time, cif } steps for cause 1.
+ */
+export function cumulativeIncidence(time, status) {
+  const rows = time.map((t, i) => ({ t, s: status[i] })).sort((a, b) => a.t - b.t);
+  const out = [];
+  let cif = 0, surv = 1, atRisk = rows.length;
+  let i = 0;
+  while (i < rows.length) {
+    const t = rows[i].t;
+    let d1 = 0, d2 = 0, c = 0;
+    while (i < rows.length && rows[i].t === t) {
+      if (rows[i].s === 1) d1++;
+      else if (rows[i].s === 2) d2++;
+      else c++;
+      i++;
+    }
+    if (atRisk > 0 && (d1 > 0 || d2 > 0)) {
+      cif += surv * (d1 / atRisk);
+      surv *= 1 - (d1 + d2) / atRisk;
+      out.push({ time: t, cif });
+    }
+    atRisk -= d1 + d2 + c;
+    if (atRisk <= 0) break;
+  }
+  return out;
+}

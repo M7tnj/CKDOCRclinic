@@ -4,6 +4,7 @@
  */
 
 import { store, applyFilters } from "../store.js";
+import { ensureChronos, MED_LABELS } from "../chronos.js";
 import { PATIENT_COLUMNS, NUMERIC_COLUMNS, ckStage, STAGE_ORDER, exportHeader, exportRow } from "../columns.js";
 import { el, icon, esc, toast, attachPopover, openDialog } from "../ui.js";
 import { downloadCsv, downloadXlsx } from "../xlsx.js";
@@ -26,12 +27,21 @@ const MODEL_COL_PREFIX = {
   attnFailure: "Attn F", attnTransplant: "Attn T",
 };
 
-export function renderExplore(root) {
+const MED_KEYS = ["ACEiARB", "SGLT2i", "MRA", "LoopDiuretic", "Thiazide", "PhosphateBinder", "ESA", "Statin", "CNI"];
+const MED_SHORT = { ACEiARB: "ACEi/ARB", SGLT2i: "SGLT2i", MRA: "MRA", LoopDiuretic: "Loop", Thiazide: "Thiazide", PhosphateBinder: "Binder", ESA: "ESA", Statin: "Statin", CNI: "CNI" };
+
+function onMedAt(row, cls) {
+  try { return (store.medsOf(row) || []).some((m) => m.cls === cls && m.startMo <= 0 && (m.stopMo === null || m.stopMo === undefined || m.stopMo > 0.5)); }
+  catch { return false; }
+}
+
+export async function renderExplore(root) {
+  await ensureChronos();
   const state = {
-    q: "", sex: "any", stage: "any", source: "any",
+    q: "", sex: "any", stage: "any", source: "any", med: "any",
     ranges: {}, sortBy: "patientId", sortDir: "asc",
     page: 1, pageSize: 25,
-    visibleCols: [...DEFAULT_VISIBLE], showPredCols: true,
+    visibleCols: [...DEFAULT_VISIBLE], showPredCols: true, showMedsCol: true,
   };
 
   root.innerHTML = "";
@@ -79,6 +89,10 @@ export function renderExplore(root) {
     <select class="input" data-source aria-label="Source filter">
       <option value="any">Any source</option><option value="study">Study cohort</option><option value="portal">Portal entries</option>
     </select>
+    <select class="input" data-med aria-label="Medication filter">
+      <option value="any">Any medication</option>
+      ${MED_KEYS.map((k) => `<option value="${k}">${MED_LABELS[k]}</option>`).join("")}
+    </select>
     <div class="row" style="gap:0.25rem;" data-page-size>
       ${[10, 25, 50, 100].map((n) => `<button class="btn btn-ghost btn-sm" data-n="${n}">${n}</button>`).join("")}
     </div>
@@ -123,10 +137,19 @@ export function renderExplore(root) {
   /* ---------- rendering ---------- */
 
   function filtered() {
-    return applyFilters(store.allRows(), {
+    let out = applyFilters(store.allRows(), {
       q: state.q, sex: state.sex, stage: state.stage, source: state.source,
       ranges: state.ranges, sortBy: state.sortBy, sortDir: state.sortDir,
     });
+    if (state.med !== "any") out = out.filter((r) => onMedAt(r, state.med));
+    return out;
+  }
+
+  function medChips(r) {
+    const on = MED_KEYS.filter((k) => onMedAt(r, k));
+    return on.length
+      ? `<div class="row" style="gap:0.2rem;flex-wrap:wrap;">${on.map((k) => `<span class="badge badge-soft" style="padding:0 0.35rem;font-size:0.6rem;">${MED_SHORT[k]}</span>`).join("")}</div>`
+      : `<span class="muted">—</span>`;
   }
 
   function shownCols() {
@@ -154,12 +177,14 @@ export function renderExplore(root) {
     // header
     const thead = tableCard.querySelector("[data-thead]");
     const cols = shownCols();
+    const medCol = state.showMedsCol ? `<th>Meds @ index</th>` : "";
     thead.innerHTML = `<tr>
       ${cols.map((c) => {
         const k = sortKeyFor(c.key);
         const arrow = state.sortBy === k ? icon(state.sortDir === "asc" ? "arrowUp" : "arrowDown") : "";
         return `<th><button class="th-sort" data-sort="${k}">${c.label}${arrow}</button></th>`;
       }).join("")}
+      ${medCol}
       <th>Stage</th><th>Src</th><th></th>
     </tr>`;
 
@@ -183,6 +208,7 @@ export function renderExplore(root) {
             if (typeof v === "number") return `<td class="num">${Number.isInteger(v) ? v : v.toFixed(c.decimals)}</td>`;
             return `<td>${esc(v ?? "—")}</td>`;
           }).join("")}
+          ${state.showMedsCol ? `<td>${medChips(r)}</td>` : ""}
           <td><span class="stage-chip stage-${stage}">${stage}</span></td>
           <td>${r.source === "portal" ? `<span class="badge badge-solid" style="padding:0 0.4rem;font-size:0.58rem;">NEW</span>` : `<span class="badge" style="padding:0 0.4rem;font-size:0.58rem;">study</span>`}</td>
           <td class="muted">${icon("eye")}</td>
@@ -259,6 +285,14 @@ export function renderExplore(root) {
       ${r.source === "portal" ? `
         <hr class="sep" style="margin-top:1rem;" />
         <div class="right"><button class="btn btn-danger btn-sm" data-del>${icon("trash")} Delete portal entry</button></div>` : ""}
+      <hr class="sep" style="margin-top:1rem;" />
+      <p class="xsmall muted strong" style="text-transform:uppercase;letter-spacing:0.05em;margin:0 0 0.4rem;">CHRONOS-CKD medications &amp; adjudicated outcomes</p>
+      <div class="row" style="gap:0.4rem;flex-wrap:wrap;">${(() => { try { const meds = store.medsOf(r);
+        return meds.length ? meds.map((m) => `<span class="badge badge-soft" title="${esc(m.agent)} ${esc(m.dose)} ${esc(m.freq)} · start τ=${m.startMo} mo${m.stopMo != null ? `, stopped τ=${m.stopMo} mo` : ""} · PDC ${m.pdc}">${esc(MED_SHORT[m.cls] ?? m.cls)}</span>`).join("") : `<span class="muted small">No synthesized medications.</span>`;
+      } catch { return `<span class="muted small">Medication history unavailable.</span>`; } })()}</div>
+      ${(() => { try { const o = store.chronosOutcome(r);
+        return `<p class="small muted" style="margin:0.5rem 0 0;">Follow-up ${o.fu} mo · RRT: ${o.outcomes.rrt ? `yes @ ${o.outcomes.rrt.t} mo (${o.outcomes.rrt.modality})` : "no"} · transplant: ${o.outcomes.transplant ? `@ ${o.outcomes.transplant.t} mo` : (o.outcomes.preemptive ? "pre-emptive" : "no")} · death: ${o.outcomes.death ? `@ ${o.outcomes.death.t} mo` : "no"} · AKI: ${(o.aki || []).length}</p>`;
+      } catch { return ""; } })()}
     `;
 
     const dlg = openDialog(
@@ -297,6 +331,7 @@ export function renderExplore(root) {
   searchCard.querySelector("[data-sex]").addEventListener("change", (e) => { state.sex = e.target.value; state.page = 1; renderTable(); });
   searchCard.querySelector("[data-stage]").addEventListener("change", (e) => { state.stage = e.target.value; state.page = 1; renderTable(); });
   searchCard.querySelector("[data-source]").addEventListener("change", (e) => { state.source = e.target.value; state.page = 1; renderTable(); });
+  searchCard.querySelector("[data-med]").addEventListener("change", (e) => { state.med = e.target.value; state.page = 1; renderTable(); });
   searchCard.querySelectorAll("[data-n]").forEach((b) =>
     b.addEventListener("click", () => { state.pageSize = Number(b.dataset.n); state.page = 1; renderTable(); })
   );
@@ -333,11 +368,14 @@ export function renderExplore(root) {
         <div class="pop-sep"></div>
         <label class="pop-item"><input type="checkbox" class="checkbox" data-col="__pred" ${state.showPredCols ? "checked" : ""} />
           Model prediction columns <span class="muted">(F = failure, T = transplant, months)</span></label>
+        <label class="pop-item"><input type="checkbox" class="checkbox" data-col="__meds" ${state.showMedsCol ? "checked" : ""} />
+          Medication column <span class="muted">(CHRONOS-CKD synthesized exposures at index)</span></label>
       </div>`);
       pop.querySelectorAll("[data-col]").forEach((cb) =>
         cb.addEventListener("change", () => {
           const k = cb.dataset.col;
           if (k === "__pred") state.showPredCols = cb.checked;
+          else if (k === "__meds") state.showMedsCol = cb.checked;
           else if (cb.checked) state.visibleCols.push(k);
           else state.visibleCols = state.visibleCols.filter((x) => x !== k);
           renderTable();

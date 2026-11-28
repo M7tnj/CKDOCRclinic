@@ -1,15 +1,20 @@
 /**
- * App bootstrap: hash-based router + theme toggle.
+ * App bootstrap: hash-based router + theme toggle + client-side sign-in gate.
  * Routes: #/overview  #/register  #/explore  #/analytics  #/predict
+ *         #/pharma  #/events  #/validation
  */
 
 import { store } from "./store.js";
 import { chartDefaults, destroyCharts, icon } from "./ui.js";
+import { isAuthed, signOut, renderLogin } from "./login.js";
 import { renderOverview } from "./pages/overview.js";
 import { renderRegister } from "./pages/register.js";
 import { renderExplore } from "./pages/explore.js";
 import { renderAnalytics } from "./pages/analytics.js";
 import { renderPredict } from "./pages/predict.js";
+import { renderPharma } from "./pages/pharma.js";
+import { renderEvents } from "./pages/events.js";
+import { renderValidation } from "./pages/validation.js";
 
 const NAV = [
   { id: "overview", label: "Overview", short: "Home", icon: "activity" },
@@ -17,6 +22,9 @@ const NAV = [
   { id: "explore", label: "2 · Data Explorer", short: "2 · Explore", icon: "table" },
   { id: "analytics", label: "3 · Analytics", short: "3 · Analytics", icon: "chart" },
   { id: "predict", label: "4 · Prediction", short: "4 · Predict", icon: "brain" },
+  { id: "pharma", label: "5 · Pharmacology KB", short: "5 · Pharma", icon: "pill" },
+  { id: "events", label: "6 · Event Stream", short: "6 · Events", icon: "stream" },
+  { id: "validation", label: "7 · Validation & Explainability", short: "7 · Validation", icon: "gauge" },
 ];
 
 const PAGES = {
@@ -25,6 +33,9 @@ const PAGES = {
   explore: renderExplore,
   analytics: renderAnalytics,
   predict: renderPredict,
+  pharma: renderPharma,
+  events: renderEvents,
+  validation: renderValidation,
 };
 
 /* ---------- theme ---------- */
@@ -44,6 +55,23 @@ function initTheme() {
     window.dispatchEvent(new CustomEvent("portal:theme"));
   });
   setBtnLabel();
+}
+
+function initSignOut() {
+  const btn = document.getElementById("signout");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    signOut();
+    location.hash = "#/overview";
+    render();
+  });
+}
+
+function syncChrome() {
+  const authed = isAuthed();
+  document.querySelector(".site-header")?.classList.toggle("locked", !authed);
+  const btn = document.getElementById("signout");
+  if (btn) btn.hidden = !authed;
 }
 
 /* ---------- nav ---------- */
@@ -73,6 +101,18 @@ function currentPageId() {
 
 async function render() {
   const token = ++renderToken;
+  syncChrome();
+  if (!isAuthed()) {
+    destroyCharts();
+    document.getElementById("dialog-root").innerHTML = "";
+    document.getElementById("nav").innerHTML = "";
+    const root = document.getElementById("page");
+    root.innerHTML = "";
+    renderLogin(root, () => render());
+    window.scrollTo({ top: 0 });
+    return;
+  }
+
   const id = currentPageId();
   renderNav(id);
   destroyCharts();
@@ -106,10 +146,11 @@ async function render() {
 /* ---------- boot ---------- */
 
 initTheme();
+initSignOut();
 window.addEventListener("hashchange", render);
 // Re-render data pages when the dataset changes (patient added/removed/imported)
 store.subscribe(() => {
   const id = currentPageId();
-  if (id === "overview" || id === "explore" || id === "analytics") render();
+  if (["overview", "explore", "analytics", "events", "validation"].includes(id)) render();
 });
 render();

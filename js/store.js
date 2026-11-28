@@ -12,6 +12,7 @@
 
 import { NUMERIC_COLUMNS } from "./columns.js";
 import { ensureReady, predictAll, rowToPool } from "./engine.js";
+import { ensureChronos, historyOf, setPortalMeds } from "./chronos.js";
 
 const LS_ENTRIES = "ckd-portal-entries-v1";
 
@@ -78,6 +79,19 @@ export const store = {
     return [...cohortRows, ...entries];
   },
 
+  /** CHRONOS-CKD outcome record for a row: endpoint fields flattened to the top
+   *  level (rrt, death, waitlist, transplant, preemptive, ltfu) while keeping the
+   *  nested `outcomes` object and the visit series for other consumers. */
+  chronosOutcome(row) {
+    const ev = historyOf(row).ev;
+    return { ...ev, ...ev.outcomes };
+  },
+
+  /** Medication history for a row (study rows: synthesized histories; portal rows: chosen meds). */
+  medsOf(row) {
+    return historyOf(row).meds;
+  },
+
   /** Next free patient ID (CKD-####). */
   nextId() {
     let maxNum = 500;
@@ -91,9 +105,12 @@ export const store = {
   /**
    * Validate + register a new patient. Returns {ok, patient?, engine?, error?}.
    * The record is stored locally and scored by all five models immediately.
+   * chosenMeds: array of medication class keys for the CHRONOS event-stream
+   * synthesis (null -> evidence-based auto-derivation from the labs).
    */
-  async addPatient(form) {
+  async addPatient(form, chosenMeds = null) {
     await ensureReady();
+    await ensureChronos();
     const errors = {};
     for (const c of NUMERIC_COLUMNS) {
       const raw = String(form[c.key] ?? "").trim();
@@ -132,6 +149,10 @@ export const store = {
       prediction: { ...engine.predictions, engine: "engine-v1" },
     };
     entries.push(patient);
+    // Pre-compute the CHRONOS-CKD history (medications + event stream) so the
+    // new patient flows into the knowledge graph, event stream, analytics and
+    // validation pages immediately.
+    setPortalMeds(patient, chosenMeds);
     persistEntries();
     notify();
     return { ok: true, patient, engine };

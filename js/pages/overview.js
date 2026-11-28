@@ -10,19 +10,31 @@ import { el, icon, esc } from "../ui.js";
 const PAGE_CARDS = [
   {
     id: "register", n: "1", icon: "userPlus", title: "Register Patient",
-    desc: "Enter a new patient using the exact columns of Patient Data.xlsx. The record is stored in this browser and all five models are scored automatically.",
+    desc: "Enter a new patient using the exact columns of Patient Data.xlsx plus the Table-1 medication classes. The record is stored in this browser, all five models are scored, and the CHRONOS-CKD event stream is synthesized.",
   },
   {
     id: "explore", n: "2", icon: "database", title: "Data Explorer",
-    desc: "Browse all 500+ patients, search by any feature combination, inspect individual records and download any filtered subset as CSV or Excel.",
+    desc: "Browse all 500+ patients with medication columns, search by any feature combination, inspect individual records and download any filtered subset as CSV or Excel.",
   },
   {
     id: "analytics", n: "3", icon: "chart", title: "Analytics & Tests",
-    desc: "Live exploratory analysis: distributions, correlations, CKD staging, sex/ANOVA comparisons, Kaplan–Meier curves and model performance — updated with every new entry.",
+    desc: "Live exploratory analysis: distributions, correlations, CKD staging, sex/ANOVA/Kruskal–Wallis/χ² tests, medication-exposure comparisons with FDR correction, Kaplan–Meier, competing-risk cumulative incidence — updated with every new entry.",
   },
   {
     id: "predict", n: "4", icon: "brain", title: "Prediction Platform",
-    desc: "Enter a new patient profile and get predicted time to kidney failure and time to transplant from each learning model, with attention-weight interpretability.",
+    desc: "Time-to-kidney-failure and time-to-transplant from the five study models plus the CHRONOS-CKD dual survival heads — full distributions, ensemble uncertainty and GNNExplainer-style explanations.",
+  },
+  {
+    id: "pharma", n: "5", icon: "pill", title: "Pharmacology KB",
+    desc: "The neuro-symbolic knowledge base: research-backed drug→biomarker triplets (DAPA-CKD, EMPA-KIDNEY, CREDENCE, FIDELIO-DKD, SHARP, TREAT…), the evidence-grading rubric, PK decay kernels and the logic penalty.",
+  },
+  {
+    id: "events", n: "6", icon: "stream", title: "Event Stream",
+    desc: "Raw timestamped five-tuple events per patient: 24-month lookback, adaptive visit cadence, AKI hospitalizations, measurement gaps and USRDS-style endpoint adjudication — with landmark forecast triggers.",
+  },
+  {
+    id: "validation", n: "7", icon: "gauge", title: "Validation & Explainability",
+    desc: "The proposal's simulated preliminary results plus the live IPCW validation stack: incident dynamic AUC(t), Uno's C, Brier, ICI, D-calibration, decision curves, risk-quartile KM, subgroup equity and explanation-quality metrics.",
   },
 ];
 
@@ -41,17 +53,19 @@ export function renderOverview(root) {
   /* hero */
   const hero = el(`<div class="card card-hero"><div class="card-pad" style="display:flex;gap:1.5rem;flex-wrap:wrap;align-items:center;">
     <div style="flex:1;min-width:16rem;">
-      <span class="pill">${icon("sparkles")} Attention-Based Neural Network Survival · C-index 0.925</span>
+      <span class="pill">${icon("sparkles")} CHRONOS-CKD · knowledge-infused continuous-time dynamic GNN</span>
       <h1 class="page-title" style="font-size:1.6rem;margin-top:0.7rem;">Chronic Kidney Disease Survival Portal</h1>
       <p class="page-desc" style="font-size:0.9rem;">
-        A four-page workspace for the 500-patient CKD cohort: register new patients into the Patient Data file,
-        explore and export the full dataset, run live exploratory statistics, and predict time-to-kidney-failure
-        and time-to-transplant with five survival learning models (Cox PH, Random Survival Forest, Gradient
-        Boosting, Neural Network and Attention NN).
+        A seven-page workspace for the 500-patient CKD cohort, powered by the CHRONOS-CKD architecture: register new patients
+        into the Patient Data file, explore and export the full dataset, run live exploratory statistics, and forecast
+        time-to-RRT and time-to-transplant with five survival learning models <i>and</i> the knowledge-infused continuous-time
+        dual survival heads — medication-aided predictions, event streams, neuro-symbolic pharmacology, validation and
+        explainability included.
       </p>
       <div class="row" style="margin-top:0.9rem;">
         <a class="btn btn-primary" href="#/register">${icon("userPlus")} Register a patient</a>
-        <a class="btn btn-outline" href="#/predict">${icon("brain")} Predict outcomes</a>
+        <a class="btn btn-outline" href="#/pharma">${icon("pill")} Open the pharmacology KB</a>
+        <a class="btn btn-ghost" href="#/predict">${icon("brain")} Predict outcomes</a>
       </div>
     </div>
     <div class="stat-grid" style="flex:0 0 auto;width:17rem;">

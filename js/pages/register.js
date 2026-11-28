@@ -8,6 +8,7 @@
 
 import { store } from "../store.js";
 import { PATIENT_COLUMNS, NUMERIC_COLUMNS, SECTIONS, RANGES, DEFAULTS } from "../columns.js";
+import { ensureChronos, MED_LABELS } from "../chronos.js";
 import { el, icon, esc, toast, openDialog } from "../ui.js";
 import { triggerDownload } from "../xlsx.js";
 
@@ -18,7 +19,8 @@ function blankForm() {
 }
 
 export function renderRegister(root) {
-  const state = { form: blankForm(), errors: {}, result: null, nextId: store.nextId() };
+  const state = { form: blankForm(), errors: {}, result: null, nextId: store.nextId(), meds: [] };
+  const MED_KEYS = ["ACEiARB", "SGLT2i", "MRA", "LoopDiuretic", "Thiazide", "PhosphateBinder", "ESA", "Statin", "CNI"];
 
   root.innerHTML = "";
 
@@ -130,6 +132,31 @@ export function renderRegister(root) {
     }
   }
 
+  /* ---------- medications (CHRONOS-CKD event synthesis) ---------- */
+  const medCard = el(`<div class="card">
+    <div class="card-head"><h3 class="card-title">${icon("pill")} Current medications — CHRONOS-CKD event synthesis</h3>
+      <p class="card-desc">Check the drug classes the patient is on (proposal Table 1). The CHRONOS engine synthesizes the
+        longitudinal event stream — trajectories, PK-decayed drug effects, endpoints — from these selections. Leave all
+        unchecked to derive the exposure set from the labs and CKD stage (evidence-based prescribing model).</p></div>
+    <div class="card-pad" style="padding-top:0.2rem;">
+      <div class="toolbar" data-meds style="gap:0.5rem;flex-wrap:wrap;"></div>
+      <p class="xsmall muted" style="margin:0.5rem 0 0;">Agents and doses are assigned per the pharmacological knowledge base (Page 5);
+        starts default to within the 24-month baseline lookback.</p>
+    </div>
+  </div>`);
+  const medWrap = medCard.querySelector("[data-meds]");
+  for (const cls of MED_KEYS) {
+    const chip = el(`<button type="button" class="med-chip" data-cls="${cls}" aria-pressed="false">${icon("pill")} ${MED_LABELS[cls]}</button>`);
+    chip.addEventListener("click", () => {
+      const on = state.meds.includes(cls);
+      if (on) state.meds = state.meds.filter((m) => m !== cls);
+      else state.meds.push(cls);
+      chip.classList.toggle("on", !on);
+      chip.setAttribute("aria-pressed", String(!on));
+    });
+    medWrap.appendChild(chip);
+  }
+
   /* ---------- actions ---------- */
   const actions = el(`<div>
     <hr class="sep" />
@@ -234,7 +261,7 @@ export function renderRegister(root) {
   actions.querySelector("[data-save]").addEventListener("click", async () => {
     const btn = actions.querySelector("[data-save]");
     btn.disabled = true;
-    const res = await store.addPatient(state.form);
+    const res = await store.addPatient(state.form, state.meds.length ? state.meds : null);
     btn.disabled = false;
     if (!res.ok) {
       state.errors = res.errors;
@@ -246,11 +273,11 @@ export function renderRegister(root) {
     state.nextId = store.nextId();
     head.querySelector(".badge-mono").textContent = `Next ID: ${state.nextId}`;
     showResult(res.patient, res.engine);
-    toast(`Patient ${res.patient.patientId} saved`, "All five models were scored and the analytics were refreshed.");
+    toast(`Patient ${res.patient.patientId} saved`, "All five models scored and the CHRONOS-CKD event stream was synthesized.");
     resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
   syncInputs();
   refreshCount();
-  root.append(head, resultCard, formEl, actions, dataCard);
+  root.append(head, resultCard, formEl, medCard, actions, dataCard);
 }
